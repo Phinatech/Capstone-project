@@ -17,18 +17,21 @@
  * otherwise, as the archive's readme advises.
  *
  * Each day is one GeoTIFF of roughly 13 MB, so the extracted value for a day
- * is remembered in a JSON cache file; without it every relayer tick would
- * re-download the same month of rasters. Days CHIRPS has not published yet are
+ * is remembered, and without that every relayer tick would re-download the
+ * same month of rasters. The memory has to outlive the process: the host's
+ * disk is wiped at every deploy and every wake-up of the free plan, and a
+ * cache kept only there re-downloaded ~100 MB or more after each restart, the
+ * kind of traffic a free host suspends a service for. In production it lives
+ * in Firestore with the other stores; locally, in a JSON file. Days CHIRPS has not published yet are
  * left out of the result, which `dekadTotal` reads as "dekad not complete yet".
  *
  * Usage:
  *   npx tsx src/utils/chirps.ts 20261101 20261110   # print one dekad
  */
-import { mkdir, readFile, rename, writeFile } from "node:fs/promises";
-import { dirname } from "node:path";
 import { fileURLToPath } from "node:url";
 import { fromArrayBuffer } from "geotiff";
 import { dekadDays } from "./period.js";
+import { filePersistence, type StorePersistence } from "./persistence.js";
 
 /** CHIRPS marks "no data" (water, outside the domain) with this value. */
 const NODATA = -9999;
@@ -49,9 +52,17 @@ export interface ChirpsQuery {
   baseUrl: string;
   latitude: number;
   longitude: number;
-  /** Optional JSON file that remembers daily values across restarts. */
+  /** Where daily values are remembered across restarts (Firestore in production). */
+  cache?: StorePersistence;
+  /** A JSON file to remember them in instead, for local runs; ignored when `cache` is set. */
   cachePath?: string;
 }
+
+function cacheStore(query: ChirpsQuery): StorePersistence | undefined {
+  return query.cache ?? (query.cachePath ? filePersistence(query.cachePath) : undefined);
+}
+
+const reason = (err: unknown) => (err instanceof Error ? err.message : String(err));
 
 /** YYYYMMDD for every day from `start` to `end`, inclusive. */
 export function eachDate(start: string, end: string): string[] {
@@ -139,27 +150,33 @@ export async function extractRainfall(
   return Math.round(value * 100) / 100;
 }
 
-async function loadCache(path: string | undefined): Promise<Map<string, number>> {
-  if (!path) return new Map();
+async function loadCache(store: StorePersistence | undefined): Promise<Map<string, number>> {
+  const cache = new Map<string, number>();
+  if (!store) return cache;
   try {
-    const raw = await readFile(path, "utf8");
-    const obj = JSON.parse(raw) as Record<string, number>;
-    return new Map(Object.entries(obj));
-  } catch {
-    return new Map();
+    const saved = await store.read();
+    if (saved && typeof saved === "object" && !Array.isArray(saved)) {
+      for (const [key, value] of Object.entries(saved)) {
+        if (typeof value === "number" && Number.isFinite(value)) cache.set(key, value);
+      }
+    }
+  } catch (err) {
+    // Nothing saved yet is normal. Anything else still must not stop rainfall
+    // reporting, but it means downloading again, so say so.
+    if ((err as NodeJS.ErrnoException).code !== "ENOENT") {
+      console.warn(`[chirps] could not read the cache, so days will be downloaded again: ${reason(err)}`);
+    }
   }
+  return cache;
 }
 
-async function saveCache(path: string | undefined, cache: Map<string, number>): Promise<void> {
-  if (!path || cache.size === 0) return;
+async function saveCache(store: StorePersistence | undefined, cache: Map<string, number>): Promise<void> {
+  if (!store || cache.size === 0) return;
   try {
-    await mkdir(dirname(path), { recursive: true });
-    const tmp = `${path}.tmp`;
-    await writeFile(tmp, JSON.stringify(Object.fromEntries(cache), null, 0), "utf8");
-    await rename(tmp, path);
-  } catch {
-    // A full disk should not stop rainfall reporting; the next run simply
-    // re-downloads the days it could not remember.
+    await store.write(Object.fromEntries(cache));
+  } catch (err) {
+    // Reporting goes on; the next run re-downloads the days it could not remember.
+    console.warn(`[chirps] could not save the cache: ${reason(err)}`);
   }
 }
 
@@ -201,7 +218,8 @@ export async function fetchChirpsDaily(
   const wanted = eachDate(start, end);
   if (wanted.length === 0) return new Map();
 
-  const cache = await loadCache(query.cachePath);
+  const store = cacheStore(query);
+  const cache = await loadCache(store);
   // A day only stops being fetched once its final value is known; until then
   // each run checks for the final file (a quick 404 while it is not out yet).
   const missing = wanted.filter((day) => !cache.has(FINAL_KEY + day));
@@ -227,7 +245,7 @@ export async function fetchChirpsDaily(
     }
   });
 
-  if (dirty) await saveCache(query.cachePath, cache);
+  if (dirty) await saveCache(store, cache);
 
   const daily = new Map<string, number>();
   for (const day of wanted) {

@@ -225,7 +225,7 @@ The keeper key is Hardhat's public test account #0, and must never be used anywh
 
 The relayer then fetches real rainfall for the last three finished dekads and submits each source's readings to your local chain, signed with that source's key. The keeper finalises a dekad once at least two sources have reported it and either all three have, or one day has passed since its first reading. Locally only two sources report (see below), so finalisation waits for that day, which on a local chain is a real day. The sources behave differently:
 
-- **CHIRPS** publishes one file of about 13 MB per day, so the first run downloads roughly 400 MB. Depending on your connection this can take from several minutes to over half an hour, and nothing is submitted until it finishes, because CHIRPS is the first source in `ORACLE_SOURCES`. Values are cached afterwards in `backend/data/chirps-daily-cache.json`, so later runs are quick.
+- **CHIRPS** publishes one file of about 13 MB per day, so the first run downloads roughly 400 MB. Depending on your connection this can take from several minutes to over half an hour, and nothing is submitted until it finishes, because CHIRPS is the first source in `ORACLE_SOURCES`. Values are remembered afterwards (in `backend/data/chirps-daily-cache.json`, or in Firestore when `FIREBASE_SERVICE_ACCOUNT` is set), so later runs, and restarts, are quick.
 - **NASA POWER** answers in seconds.
 - **Meteostat** without `METEOSTAT_API_KEY` replays a historical series that ends in 2024, so locally it reports nothing for current dekads. NASA POWER and CHIRPS supply the two readings the quorum needs.
 
@@ -251,9 +251,9 @@ npm run test:frontend       # frontend only
 |---|---|---|---|
 | Contracts: Solidity unit and fuzz tests | 56 | Hardhat 3 with forge-std | premium maths, reserve invariant (fuzzed), quorum, reporting window, frozen weights, reading bounds, settlement, audit regressions |
 | Contracts: TypeScript integration tests | 13 | Hardhat 3 with Mocha and ethers | the full flow from readings to finalisation, purchase and automatic payout; the frontend's ABI matches the compiled contracts |
-| Backend | 269 | Node test runner via `tsx` | sign-up, sign-in, sessions, roles, password reset, Google tokens, rate limits, stores, rainfall feeds, the CHIRPS reader, the backtest, receipt verification, who may see whose policy data, the RPC failover |
+| Backend | 272 | Node test runner via `tsx` | sign-up, sign-in, sessions, roles, password reset, Google tokens, rate limits, stores, rainfall feeds, the CHIRPS reader and its cache, the backtest, receipt verification, who may see whose policy data, the RPC failover |
 | Frontend | 46 | Vitest | policy evaluation, aggregation, rainfall levels, farm-size limits, network fees, wallet connection, refresh behaviour |
-| **Total** | **384** | | |
+| **Total** | **387** | | |
 
 None of these needs the local chain or the internet: the contract tests run on Hardhat's in-process network, and the backend tests start their own servers and fake RPC nodes.
 

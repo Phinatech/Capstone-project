@@ -20,6 +20,7 @@ import { config } from "./config.js";
 import { readReadings, signingProvider } from "./utils/chain.js";
 import { dailyFeed, type Feed } from "./utils/feeds.js";
 import { fetchChirpsDaily } from "./utils/chirps.js";
+import { appPersistence } from "./utils/firebase.js";
 import { fetchMeteostatDaily } from "./utils/meteostat.js";
 import { fetchNasaPowerDaily } from "./utils/nasaPower.js";
 import { completedPeriods, currentPeriod } from "./utils/period.js";
@@ -84,7 +85,8 @@ const FEEDS: Record<string, Feed> = {
         baseUrl: config.chirpsBaseUrl,
         latitude: config.rainfallLatitude,
         longitude: config.rainfallLongitude,
-        cachePath: config.chirpsCachePath,
+        // Firestore in production, so a restart does not download every raster again.
+        cache: appPersistence("chirps-daily", config.chirpsCachePath),
       },
       start,
       end,

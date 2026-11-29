@@ -76,7 +76,7 @@ export const config = {
   chirpsBaseUrl:
     process.env.CHIRPS_BASE_URL?.trim() ||
     "https://data.chc.ucsb.edu/products/CHIRPS/v3.0/daily",
-  /** Remembers extracted CHIRPS day values so each raster is downloaded once. */
+  /** Remembers extracted CHIRPS day values so each raster is downloaded once (when Firestore is not configured). */
   chirpsCachePath:
     process.env.CHIRPS_CACHE_PATH?.trim() ||
     fileURLToPath(new URL("../data/chirps-daily-cache.json", import.meta.url)),

@@ -2,9 +2,10 @@ import assert from "node:assert/strict";
 import { mkdtemp, readFile, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { describe, it } from "node:test";
+import { describe, it, mock } from "node:test";
 import { writeArrayBuffer } from "geotiff";
 import { dailyUrls, eachDate, fetchChirpsDaily, pixelAt } from "./utils/chirps.js";
+import type { StorePersistence } from "./utils/persistence.js";
 
 // The real geometry of CHIRPS 2.0 p05, as read from a downloaded raster.
 const BBOX: [number, number, number, number] = [
@@ -139,6 +140,67 @@ describe("fetchChirpsDaily", () => {
     const cachePath = await tempCache({ "20261015": 99 });
     const daily = await fetchChirpsDaily({ ...point, cachePath }, "20261015", "20261015", fakeFetch({}).impl);
     assert.equal(daily.has("20261015"), false);
+  });
+
+  /** A store like Firestore's: nothing saved reads as ENOENT, and what is written can be read back. */
+  function memoryStore(): StorePersistence & { saved: () => unknown } {
+    let saved: unknown;
+    return {
+      async read() {
+        if (saved === undefined) throw Object.assign(new Error("nothing saved yet"), { code: "ENOENT" });
+        return JSON.parse(JSON.stringify(saved));
+      },
+      async write(data) {
+        saved = JSON.parse(JSON.stringify(data));
+      },
+      saved: () => saved,
+    };
+  }
+
+  it("remembers values in the app's store, so a restart downloads nothing again", async () => {
+    // On the free host the disk is wiped at every restart; the store (Firestore
+    // there) is what has to remember, or every wake-up re-downloads the month.
+    const urls = dailyUrls(BASE, "20261015");
+    const cache = memoryStore();
+    const first = fakeFetch({ [urls.final]: await raster(6) });
+    await fetchChirpsDaily({ ...point, cache }, "20261015", "20261015", first.impl);
+    assert.deepEqual(cache.saved(), { "v3:20261015": 6 });
+
+    const afterRestart = fakeFetch({ [urls.final]: await raster(6) });
+    const daily = await fetchChirpsDaily({ ...point, cache }, "20261015", "20261015", afterRestart.impl);
+    assert.equal(daily.get("20261015"), 6);
+    assert.deepEqual(afterRestart.requested, [], "a final value is never fetched twice");
+  });
+
+  it("prefers the store to a cache file when given both", async () => {
+    const urls = dailyUrls(BASE, "20261015");
+    const cache = memoryStore();
+    const cachePath = await tempCache();
+    await fetchChirpsDaily({ ...point, cache, cachePath }, "20261015", "20261015", fakeFetch({ [urls.final]: await raster(6) }).impl);
+    assert.deepEqual(cache.saved(), { "v3:20261015": 6 });
+    await assert.rejects(readFile(cachePath, "utf8"), "the file is left alone");
+  });
+
+  it("keeps reporting when the store cannot be read or written, and says so", async () => {
+    const warn = mock.method(console, "warn", () => {});
+    try {
+      const urls = dailyUrls(BASE, "20261015");
+      const broken: StorePersistence = {
+        read: async () => {
+          throw new Error("Firestore unavailable");
+        },
+        write: async () => {
+          throw new Error("Firestore unavailable");
+        },
+      };
+      const daily = await fetchChirpsDaily({ ...point, cache: broken }, "20261015", "20261015", fakeFetch({ [urls.final]: await raster(6) }).impl);
+      assert.equal(daily.get("20261015"), 6);
+      const messages = warn.mock.calls.map((c) => String(c.arguments[0]));
+      assert.ok(messages.some((m) => m.includes("could not read the cache")));
+      assert.ok(messages.some((m) => m.includes("could not save the cache")));
+    } finally {
+      warn.mock.restore();
+    }
   });
 
   it("leaves out days that have neither file, so the dekad reads as incomplete", async () => {
